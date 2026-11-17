@@ -102,16 +102,42 @@ pub(crate) fn run(
     gens: Arc<RwLock<HashMap<u32, Arc<AtomicU64>>>>,
     emit: Emitter,
 ) {
-    let bindings = match Pdfium::bind_to_library(Pdfium::pdfium_platform_library_name_at_path(&lib_dir))
-        .or_else(|_| Pdfium::bind_to_library(Pdfium::pdfium_platform_library_name_at_path("./")))
-    {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("PDFium introuvable : {e}");
-            emit("engine:fatal", json!({ "message": "Le moteur PDF (pdfium.dll) est introuvable. Réinstallez l’application." }));
-            // Répondre en erreur à toutes les demandes futures.
+    // Dossiers candidats : celui donné, puis (macOS) Contents/Frameworks du .app
+    // et le dossier de l'exécutable, enfin le dossier courant.
+    let mut dirs = vec![lib_dir.clone()];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(d) = exe.parent() {
+            dirs.push(d.to_path_buf());
+            dirs.push(d.join("../Frameworks"));
+            dirs.push(d.join("../Resources/resources/pdfium"));
+        }
+    }
+    dirs.push(PathBuf::from("./"));
+    let mut errors: Vec<String> = Vec::new();
+    let mut found = None;
+    for d in &dirs {
+        let name = Pdfium::pdfium_platform_library_name_at_path(d);
+        match Pdfium::bind_to_library(&name) {
+            Ok(b) => {
+                found = Some(b);
+                break;
+            }
+            Err(e) => errors.push(format!("{} : {e}", name.display())),
+        }
+    }
+    let bindings = match found {
+        Some(b) => b,
+        None => {
+            let detail = errors.join("
+");
+            eprintln!("PDFium introuvable :
+{detail}");
+            let lib = if cfg!(target_os = "macos") { "libpdfium.dylib" } else { "pdfium.dll" };
+            emit("engine:fatal", json!({ "message": format!("Le moteur PDF ({lib}) n’a pas pu être chargé. Réinstallez l’application.
+{detail}") }));
+            // Répondre en erreur à toutes les demandes futures, avec la vraie cause.
             for msg in rx.iter() {
-                fail(msg, AppError::internal("moteur PDF indisponible"));
+                fail(msg, AppError::internal(format!("moteur PDF indisponible : {detail}")));
             }
             return;
         }

@@ -97,6 +97,17 @@ jobs:
       - name: Paquet d'installation
         run: npx tauri build --bundles ${{ matrix.bundle }}
 
+      # Le moteur PDF doit être présent, de la bonne architecture et signé dans le .app.
+      - name: Vérification du moteur PDF dans le paquet (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          APP="src-tauri/target/release/bundle/macos/Aura PDF.app"
+          LIB=$(find "$APP" -name libpdfium.dylib | head -1)
+          test -n "$LIB" || { echo "::error::libpdfium.dylib absente du .app"; exit 1; }
+          echo "$LIB"; file "$LIB"; codesign -dv "$LIB" || true
+          file "$LIB" | grep -q arm64 || { echo "::error::libpdfium.dylib n'est pas arm64"; exit 1; }
+          codesign --verify --deep --strict "$APP"
+
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
